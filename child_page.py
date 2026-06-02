@@ -219,6 +219,8 @@ def render_child_page(child: dict) -> None:
         if not bad_dates.empty:
             st.error(f"Could not parse {len(bad_dates)} date(s) — check format and try again.")
         else:
+            clean["_sort_date"] = clean["date"].apply(_parse_date_str)
+            clean = clean.sort_values("_sort_date").drop(columns=["_sort_date"])
             clean.to_csv(data_file, index=False)
             st.success("Saved!")
 
