@@ -1,3 +1,6 @@
+from auth import require_auth
+require_auth()
+
 """
 Payment Schedule — consolidated view of deposits and withdrawals across all children.
 Shows the last 3 past transaction dates and all future planned dates.

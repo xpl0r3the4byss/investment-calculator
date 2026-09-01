@@ -17,10 +17,10 @@ from calculator import (
     should_have_invested,
 )
 from children_config import ACORNS_EARLY_PORTFOLIO, MONTHLY_TARGET
+from mobile import is_mobile
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
-# Transaction types whose cash flows are negative (sell shares / debit account)
 _NEGATIVE_TYPES = {"withdrawal", "cash owed collection", "early match removal"}
 
 _ALL_TYPES = [
@@ -34,47 +34,30 @@ _ALL_TYPES = [
 
 
 def _parse_date_str(s: str) -> date | None:
-    """
-    Parse a date string typed by the user. Accepts:
-      073126        → 07/31/2026  (MMDDYY)
-      07312026      → 07/31/2026  (MMDDYYYY)
-      07/31/26      → 07/31/2026
-      07/31/2026    → 07/31/2026
-      07-31-26      → 07/31/2026
-      2026-07-31    → 07/31/2026  (ISO, used internally)
-    """
     if not s or not str(s).strip():
         return None
     s = str(s).strip()
-
-    # 6 digits: MMDDYY
     if re.fullmatch(r"\d{6}", s):
         try:
             return date(2000 + int(s[4:6]), int(s[0:2]), int(s[2:4]))
         except ValueError:
             return None
-
-    # 8 digits: MMDDYYYY
     if re.fullmatch(r"\d{8}", s):
         try:
             return date(int(s[4:8]), int(s[0:2]), int(s[2:4]))
         except ValueError:
             return None
-
     for fmt in ("%m/%d/%y", "%m/%d/%Y", "%m-%d-%y", "%m-%d-%Y", "%Y-%m-%d"):
         try:
             return datetime.strptime(s, fmt).date()
         except ValueError:
             continue
-
     return None
 
 
 def _load_schedule(data_file: str) -> pd.DataFrame:
-    """Load transaction history from CSV as strings, or return an empty table."""
     if os.path.exists(data_file) and os.path.getsize(data_file) > 0:
         df = pd.read_csv(data_file, dtype=str).fillna("")
-        # Normalise date strings to ISO format for consistent display
         df["date"] = df["date"].apply(
             lambda s: _parse_date_str(s).strftime("%Y-%m-%d") if _parse_date_str(s) else s
         )
@@ -88,10 +71,6 @@ def _load_schedule(data_file: str) -> pd.DataFrame:
 
 
 def _to_schedule(df: pd.DataFrame) -> tuple[list[tuple[date, float]], list[str]]:
-    """Convert an edited dataframe to (schedule, errors).
-    schedule: list of (date, signed_amount) — cash in is positive, cash out is negative.
-    All transaction types that debit the account use a negative sign; all credits use positive.
-    errors: list of rows that couldn't be parsed."""
     pairs = []
     errors = []
     for _, row in df.iterrows():
@@ -112,16 +91,6 @@ def _to_schedule(df: pd.DataFrame) -> tuple[list[tuple[date, float]], list[str]]
 
 
 def _compute_breakdown(df: pd.DataFrame) -> dict:
-    """Compute a categorized cash-flow summary from the edited transaction dataframe.
-
-    Returns a dict with:
-        principal_deposits    – sum of Deposit rows (your out-of-pocket contributions)
-        principal_withdrawals – sum of Withdrawal rows (your out-of-pocket reductions)
-        principal_net         – deposits minus withdrawals
-        dividends             – sum of Dividend rows
-        early_match_net       – Early Match minus Early Match Removal (net Acorns matching)
-        fees                  – sum of Cash Owed Collection rows (Acorns subscription fees)
-    """
     def _col_sum(mask: pd.Series) -> float:
         return round(
             pd.to_numeric(df.loc[mask, "amount"], errors="coerce").fillna(0.0).sum(), 2
@@ -145,254 +114,271 @@ def _compute_breakdown(df: pd.DataFrame) -> dict:
     }
 
 
+def _save_df(df: pd.DataFrame, data_file: str) -> None:
+    clean = df.dropna(subset=["date", "amount"]).copy()
+    clean["date"] = clean["date"].apply(
+        lambda s: _parse_date_str(str(s)).strftime("%Y-%m-%d") if _parse_date_str(str(s)) else s
+    )
+    clean["_sort_date"] = clean["date"].apply(_parse_date_str)
+    clean = clean.sort_values("_sort_date").drop(columns=["_sort_date"])
+    clean.to_csv(data_file, index=False)
+
+
 def render_child_page(child: dict) -> None:
+    mobile     = is_mobile()
     name       = child["name"]
     birth_date = child["birth_date"]
     data_file  = os.path.join(DATA_DIR, f"{name.lower()}.csv")
     today      = date.today()
 
-    # ---- Header ----
     age = today.year - birth_date.year - (
         (today.month, today.day) < (birth_date.month, birth_date.day)
     )
-    bday_21     = date(birth_date.year + 21, birth_date.month, birth_date.day)
-    yrs_to_21   = max(0, bday_21.year - today.year - (
-        (today.month, today.day) < (bday_21.month, bday_21.day)
-    ))
+    bday_21      = date(birth_date.year + 21, birth_date.month, birth_date.day)
+    yrs_to_21    = max(0, 21 - age)
     months_to_21 = max(0, (bday_21.year - today.year) * 12 + (bday_21.month - today.month))
 
-    st.title(f"{name}'s Acorns Early Account")
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Born",        birth_date.strftime("%b %d, %Y"))
-    c2.metric("Age",         f"{age} yrs")
-    c3.metric("Years to 21", str(yrs_to_21))
-    c4.metric("21st Birthday", bday_21.strftime("%b %d, %Y"))
+    # ---- Header ----------------------------------------------------------------
+    if mobile:
+        st.title(name)
+        c1, c2 = st.columns(2)
+        c1.metric("Age", f"{age} yrs")
+        c2.metric("Years to 21", str(yrs_to_21))
+    else:
+        st.title(f"{name}'s Acorns Early Account")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Born",          birth_date.strftime("%b %d, %Y"))
+        c2.metric("Age",           f"{age} yrs")
+        c3.metric("Years to 21",   str(yrs_to_21))
+        c4.metric("21st Birthday", bday_21.strftime("%b %d, %Y"))
 
     st.divider()
 
-    # ---- Investment history ----
-    st.subheader("Transaction History")
-    st.caption(
-        "Enter every transaction from your Acorns history. "
-        "Click **Save** to persist changes between sessions."
-    )
-
+    # ---- Load data -------------------------------------------------------------
     os.makedirs(DATA_DIR, exist_ok=True)
     saved_df = _load_schedule(data_file)
 
-    st.caption(
-        "Type dates as **MMDDYY** (e.g. `073126`), `MM/DD/YY`, or `YYYY-MM-DD`. "
-        "Amount is always positive — use the Type column to indicate direction. "
-        "**Dividends** and **Early Match** are not counted toward your principal gap."
-    )
+    # ---- Add Transaction (collapsible) -----------------------------------------
+    with st.expander("➕ Add Transaction", expanded=False):
+        with st.form("quick_add", clear_on_submit=True):
+            d_col, t_col = st.columns([1, 1])
+            tx_date   = d_col.text_input("Date", value=today.strftime("%m/%d/%y"),
+                                         help="MMDDYY, MM/DD/YY, or YYYY-MM-DD")
+            tx_type   = t_col.selectbox("Type", _ALL_TYPES)
+            tx_amount = st.number_input("Amount ($)", min_value=0.01, step=1.0, format="%.2f")
+            tx_notes  = st.text_input("Notes (optional)")
+            submitted = st.form_submit_button("Add Transaction",
+                                              use_container_width=True,
+                                              type="primary")
 
-    edited_df = st.data_editor(
-        saved_df,
-        column_config={
-            "date":   st.column_config.TextColumn("Date", help="MMDDYY, MM/DD/YY, or YYYY-MM-DD"),
-            "type":   st.column_config.SelectboxColumn(
-                "Type",
-                options=_ALL_TYPES,
-                required=True,
-                default="Deposit",
-            ),
-            "amount": st.column_config.NumberColumn("Amount ($)", format="$%.2f", min_value=0.01, required=True),
-            "notes":  st.column_config.TextColumn("Notes"),
-        },
-        num_rows="dynamic",
-        hide_index=True,
-        width='stretch',
-    )
-
-    btn_col1, btn_col2, _ = st.columns([1, 1, 5])
-    save = btn_col1.button("Save", width='stretch')
-    run  = btn_col2.button("Calculate", type="primary", width='stretch')
-
-    if save:
-        clean = edited_df.dropna(subset=["date", "amount"]).copy()
-        # Parse and normalise dates to ISO before writing
-        clean["date"] = clean["date"].apply(
-            lambda s: _parse_date_str(str(s)).strftime("%Y-%m-%d") if _parse_date_str(str(s)) else s
-        )
-        bad_dates = clean[clean["date"].apply(lambda s: _parse_date_str(str(s)) is None)]
-        if not bad_dates.empty:
-            st.error(f"Could not parse {len(bad_dates)} date(s) — check format and try again.")
+    if submitted:
+        parsed = _parse_date_str(tx_date)
+        if parsed is None:
+            st.error(f"Cannot parse date: '{tx_date}'")
         else:
-            clean["_sort_date"] = clean["date"].apply(_parse_date_str)
-            clean = clean.sort_values("_sort_date").drop(columns=["_sort_date"])
-            clean.to_csv(data_file, index=False)
-            st.success("Saved!")
+            new_row = pd.DataFrame([{
+                "date":   parsed.strftime("%Y-%m-%d"),
+                "type":   tx_type,
+                "amount": tx_amount,
+                "notes":  tx_notes,
+            }])
+            updated = pd.concat([saved_df, new_row], ignore_index=True)
+            _save_df(updated, data_file)
+            st.toast("Transaction added!")
+            st.rerun()
 
-    if not run:
-        st.stop()
+    # ---- Summary (auto-calculated) ---------------------------------------------
+    if saved_df.empty:
+        st.info("No transactions yet — open Add Transaction above to get started.")
+    else:
+        clean_df = saved_df.dropna(subset=["date", "amount"]).copy()
+        if "type" not in clean_df.columns:
+            clean_df["type"] = "Deposit"
 
-    # ---- Build schedule from edited table ----
-    clean_df = edited_df.dropna(subset=["date", "amount"]).copy()
-    if "type" not in clean_df.columns:
-        clean_df["type"] = "Deposit"
-    if clean_df.empty:
-        st.warning("No transactions to calculate.")
-        st.stop()
-
-    schedule, parse_errors = _to_schedule(clean_df)
-    if parse_errors:
+        schedule, parse_errors = _to_schedule(clean_df)
         for err in parse_errors:
             st.warning(err)
-    if not schedule:
-        st.error("No valid transactions to calculate.")
-        st.stop()
 
-    # Compute principal breakdown from raw clean_df (before sign conversion)
-    bd = _compute_breakdown(clean_df)
+        if not schedule:
+            st.warning("No valid transactions to display.")
+        else:
+            bd = _compute_breakdown(clean_df)
 
-    # If the schedule contains future dates, project to that date instead of today
-    max_sched_date = max(d for d, _ in schedule)
-    as_of = max(today, max_sched_date)
-    is_projection = as_of > today
+            max_sched_date = max(d for d, _ in schedule)
+            future_as_of   = max_sched_date if max_sched_date > today else None
+            past_schedule  = [(d, amt) for d, amt in schedule if d <= today]
 
-    # ---- Fetch data ----
-    progress = st.progress(0, text="Calculating actual portfolio…")
-    actual = calculate_acorns_from_schedule(ACORNS_EARLY_PORTFOLIO, schedule, as_of)
-    progress.progress(60, text="Calculating target portfolio…")
-    target = calculate_acorns_dca(
-        ACORNS_EARLY_PORTFOLIO, MONTHLY_TARGET, birth_date, as_of, birthday_mode=True
-    )
-    progress.empty()
+            progress = st.progress(0, text="Calculating actual portfolio…")
+            actual = calculate_acorns_from_schedule(
+                ACORNS_EARLY_PORTFOLIO, past_schedule or schedule, today
+            )
+            progress.progress(60, text="Calculating target portfolio…")
+            target = calculate_acorns_dca(
+                ACORNS_EARLY_PORTFOLIO, MONTHLY_TARGET, birth_date, today, birthday_mode=True
+            )
+            progress.empty()
 
-    if is_projection:
-        st.info(
-            f"Projection as of **{as_of.strftime('%B %d, %Y')}** — "
-            "future transactions are valued at the latest available market prices."
+            if actual is None:
+                st.error("Could not fetch price data for the investment dates — check your dates.")
+            else:
+                if actual.get("errors"):
+                    st.warning(f"Could not fetch data for: {', '.join(actual['errors'])}")
+
+                target_invested = target["total_invested"] if target else should_have_invested(birth_date, MONTHLY_TARGET, today)
+                target_value    = target["final_value"]    if target else 0.0
+                target_gain     = target["gain"]           if target else 0.0
+                target_gain_pct = target["gain_pct"]       if target else 0.0
+
+                # Principal Behind projects target to future date so planned deposits count
+                target_invested_for_gap = (
+                    should_have_invested(birth_date, MONTHLY_TARGET, future_as_of)
+                    if future_as_of else target_invested
+                )
+                principal_gap = round(max(0.0, target_invested_for_gap - bd["principal_net"] + bd["fees"]), 2)
+                value_gap     = round(max(0.0, target_value - actual["final_value"]), 2)
+                principal_behind_label = (
+                    f"Principal Behind (as of {future_as_of.strftime('%b %d')})"
+                    if future_as_of else "Principal Behind"
+                )
+
+                # ---- Build chart ----
+                sched_df = pd.DataFrame(schedule, columns=["date", "signed_amount"]).sort_values("date")
+                sched_df["cum_invested"] = sched_df["signed_amount"].cumsum()
+
+                fig = go.Figure()
+                fig.add_trace(go.Scatter(
+                    x=actual["purchases"]["date"],
+                    y=actual["purchases"]["portfolio_value"],
+                    mode="lines", name="Actual Value",
+                    line=dict(color="#2196F3", width=2),
+                    hovertemplate="Actual value: $%{y:,.2f}<extra></extra>",
+                ))
+                fig.add_trace(go.Scatter(
+                    x=sched_df["date"],
+                    y=sched_df["cum_invested"],
+                    mode="lines", name="Net Cash In",
+                    line=dict(color="#2196F3", width=1, dash="dot"),
+                    hovertemplate="Net cash in: $%{y:,.2f}<extra></extra>",
+                ))
+                if target:
+                    tgt_purch = target["purchases"]
+                    fig.add_trace(go.Scatter(
+                        x=tgt_purch["date"],
+                        y=tgt_purch["portfolio_value"],
+                        mode="lines", name="Target Value",
+                        line=dict(color="#4CAF50", width=2),
+                        hovertemplate="Target value: $%{y:,.2f}<extra></extra>",
+                    ))
+                    fig.add_trace(go.Scatter(
+                        x=tgt_purch["date"],
+                        y=[(i + 1) * MONTHLY_TARGET for i in range(len(tgt_purch))],
+                        mode="lines", name="Target Invested",
+                        line=dict(color="#4CAF50", width=1, dash="dot"),
+                        hovertemplate="Target invested: $%{y:,.2f}<extra></extra>",
+                    ))
+
+                # ---- Account Summary (collapsible, open by default) ----
+                with st.expander("📊 Account Summary", expanded=True):
+                    if mobile:
+                        m1, m2 = st.columns(2)
+                        m1.metric("Current Value", f"${actual['final_value']:,.2f}")
+                        m2.metric("Gain / Loss",   f"${actual['gain']:,.2f}",
+                                  delta=f"{actual['gain_pct']:.1f}%")
+                        m3, m4 = st.columns(2)
+                        m3.metric("Net Invested", f"${bd['principal_net']:,.2f}")
+                        if principal_gap > 0:
+                            m4.metric(principal_behind_label, f"${principal_gap:,.2f}",
+                                      delta=f"-${principal_gap:,.2f}")
+                        else:
+                            m4.metric(principal_behind_label, "On track ✓", delta="Caught up")
+                        m5, m6 = st.columns(2)
+                        if value_gap > 0:
+                            m5.metric("Value Gap", f"${value_gap:,.2f}",
+                                      delta=f"-${value_gap:,.2f}", delta_color="inverse")
+                        else:
+                            m5.metric("Value Gap", "On track ✓", delta="Caught up")
+                        if bd["dividends"] > 0 or bd["early_match_net"] != 0:
+                            m5, m6 = st.columns(2)
+                            if bd["dividends"] > 0:
+                                m5.metric("Dividends", f"${bd['dividends']:,.2f}")
+                            if bd["early_match_net"] != 0:
+                                m6.metric("Early Match", f"${bd['early_match_net']:,.2f}")
+                    else:
+                        col_a, col_t, col_g = st.columns(3)
+                        with col_a:
+                            st.markdown("**Actual**")
+                            st.metric("Your Deposits",       f"${bd['principal_deposits']:,.2f}")
+                            if bd["principal_withdrawals"] > 0:
+                                st.metric("Your Withdrawals", f"${bd['principal_withdrawals']:,.2f}")
+                            st.metric("Net Principal",        f"${bd['principal_net']:,.2f}")
+                            if bd["dividends"] > 0:
+                                st.metric("Dividends",        f"${bd['dividends']:,.2f}")
+                            if bd["early_match_net"] != 0:
+                                st.metric("Early Match (net)", f"${bd['early_match_net']:,.2f}")
+                            if bd["fees"] > 0:
+                                st.metric("Fees Paid",        f"${bd['fees']:,.2f}")
+                            st.metric("Current Value",        f"${actual['final_value']:,.2f}")
+                            st.metric("Gain / Loss",          f"${actual['gain']:,.2f}",
+                                      delta=f"{actual['gain_pct']:.1f}%")
+                        with col_t:
+                            st.markdown(f"**Target (${MONTHLY_TARGET:.0f}/mo from birth)**")
+                            st.metric("Invested",      f"${target_invested:,.2f}")
+                            st.metric("Current Value", f"${target_value:,.2f}")
+                            st.metric("Gain / Loss",   f"${target_gain:,.2f}",
+                                      delta=f"{target_gain_pct:.1f}%")
+                        with col_g:
+                            st.markdown("**Gap**")
+                            st.metric(principal_behind_label, f"${principal_gap:,.2f}",
+                                      delta=f"-${principal_gap:,.2f}" if principal_gap > 0 else "Caught up")
+                            st.metric("Value Behind",     f"${value_gap:,.2f}",
+                                      delta=f"-${value_gap:,.2f}" if value_gap > 0 else "Caught up",
+                                      delta_color="inverse")
+                            st.metric("Months to 21",     str(months_to_21))
+
+                # ---- Chart (collapsible) ----
+                chart_height = 280 if mobile else 420
+                with st.expander("📈 Chart", expanded=False):
+                    fig.update_layout(
+                        xaxis_title=None if mobile else "Date",
+                        yaxis_title="Value (USD)",
+                        hovermode="x unified",
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02,
+                                    xanchor="right", x=1),
+                        height=chart_height,
+                        margin=dict(l=0, r=0, t=20, b=0),
+                    )
+                    st.plotly_chart(fig, use_container_width=True)
+
+
+    # ---- Transaction History (collapsible, unified, editable) ------------------
+    with st.expander("📋 Transaction History", expanded=False):
+        st.caption(
+            "Type dates as **MMDDYY** (e.g. `073126`), `MM/DD/YY`, or `YYYY-MM-DD`. "
+            "Amount is always positive — use the Type column for direction. "
+            "**Dividends** and **Early Match** are not counted toward your principal gap."
         )
-
-    if actual is None:
-        st.error("Could not fetch price data for the investment dates — check your dates.")
-        st.stop()
-
-    if actual.get("errors"):
-        st.warning(f"Could not fetch data for: {', '.join(actual['errors'])}")
-
-    # ---- Summary metrics ----
-    st.subheader("Summary")
-
-    target_invested = target["total_invested"] if target else should_have_invested(birth_date, MONTHLY_TARGET, today)
-    target_value    = target["final_value"]    if target else 0.0
-    target_gain     = target["gain"]           if target else 0.0
-    target_gain_pct = target["gain_pct"]       if target else 0.0
-
-    # Gap is based on your out-of-pocket principal only (excludes dividends/match/fees)
-    principal_gap = round(max(0.0, target_invested - bd["principal_net"]), 2)
-    value_gap     = round(max(0.0, target_value    - actual["final_value"]), 2)
-
-    col_a, col_t, col_g = st.columns(3)
-
-    with col_a:
-        st.markdown("**Actual**")
-        st.metric("Your Deposits",       f"${bd['principal_deposits']:,.2f}")
-        if bd["principal_withdrawals"] > 0:
-            st.metric("Your Withdrawals", f"${bd['principal_withdrawals']:,.2f}")
-        st.metric("Net Principal",        f"${bd['principal_net']:,.2f}")
-        if bd["dividends"] > 0:
-            st.metric("Dividends",        f"${bd['dividends']:,.2f}")
-        if bd["early_match_net"] != 0:
-            st.metric("Early Match (net)", f"${bd['early_match_net']:,.2f}")
-        if bd["fees"] > 0:
-            st.metric("Fees Paid",        f"${bd['fees']:,.2f}")
-        st.metric("Current Value",        f"${actual['final_value']:,.2f}")
-        st.metric("Gain / Loss",          f"${actual['gain']:,.2f}",
-                  delta=f"{actual['gain_pct']:.1f}%")
-
-    with col_t:
-        st.markdown(f"**Target (${MONTHLY_TARGET:.0f}/mo from birth)**")
-        st.metric("Invested",      f"${target_invested:,.2f}")
-        st.metric("Current Value", f"${target_value:,.2f}")
-        st.metric("Gain / Loss",   f"${target_gain:,.2f}",
-                  delta=f"{target_gain_pct:.1f}%")
-
-    with col_g:
-        st.markdown("**Gap**")
-        st.metric("Principal Behind", f"${principal_gap:,.2f}",
-                  delta=f"-${principal_gap:,.2f}" if principal_gap > 0 else "Caught up",
-                  delta_color="inverse")
-        st.metric("Value Behind",     f"${value_gap:,.2f}",
-                  delta=f"-${value_gap:,.2f}" if value_gap > 0 else "Caught up",
-                  delta_color="inverse")
-        st.metric("Months to 21",     str(months_to_21))
-
-    # ---- Chart ----
-    st.subheader("Portfolio Value Over Time")
-
-    fig = go.Figure()
-
-    # Actual portfolio value
-    act_purch = actual["purchases"]
-    fig.add_trace(go.Scatter(
-        x=act_purch["date"],
-        y=act_purch["portfolio_value"],
-        mode="lines",
-        name="Actual Value",
-        line=dict(color="#2196F3", width=2),
-        hovertemplate="Actual value: $%{y:,.2f}<extra></extra>",
-    ))
-
-    # Cumulative net cash flows — build from the parsed schedule
-    sched_df = pd.DataFrame(schedule, columns=["date", "signed_amount"]).sort_values("date")
-    sched_df["cum_invested"] = sched_df["signed_amount"].cumsum()
-    fig.add_trace(go.Scatter(
-        x=sched_df["date"],
-        y=sched_df["cum_invested"],
-        mode="lines",
-        name="Net Cash In",
-        line=dict(color="#2196F3", width=1, dash="dot"),
-        hovertemplate="Net cash in: $%{y:,.2f}<extra></extra>",
-    ))
-
-    if target:
-        tgt_purch = target["purchases"]
-        # Target portfolio value
-        fig.add_trace(go.Scatter(
-            x=tgt_purch["date"],
-            y=tgt_purch["portfolio_value"],
-            mode="lines",
-            name="Target Value",
-            line=dict(color="#4CAF50", width=2),
-            hovertemplate="Target value: $%{y:,.2f}<extra></extra>",
-        ))
-        # Cumulative target invested
-        fig.add_trace(go.Scatter(
-            x=tgt_purch["date"],
-            y=[(i + 1) * MONTHLY_TARGET for i in range(len(tgt_purch))],
-            mode="lines",
-            name="Target Invested",
-            line=dict(color="#4CAF50", width=1, dash="dot"),
-            hovertemplate="Target invested: $%{y:,.2f}<extra></extra>",
-        ))
-
-    fig.update_layout(
-        xaxis_title="Date",
-        yaxis_title="Value (USD)",
-        hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        height=420,
-        margin=dict(l=0, r=0, t=10, b=0),
-    )
-    st.plotly_chart(fig, width='stretch')
-
-    # ---- Transaction breakdown ----
-    with st.expander("Transaction breakdown"):
-        disp = sched_df.copy()
-        # Re-join notes/type from clean_df by matching on parsed date
-        type_notes = clean_df.copy()
-        type_notes["_date"] = type_notes["date"].apply(lambda s: _parse_date_str(str(s)))
-        type_notes = type_notes.dropna(subset=["_date"])
-        type_map  = dict(zip(type_notes["_date"], type_notes.get("type",  pd.Series(dtype=str))))
-        notes_map = dict(zip(type_notes["_date"], type_notes.get("notes", pd.Series(dtype=str))))
-        disp["type"]  = disp["date"].map(type_map).fillna("Deposit")
-        disp["notes"] = disp["date"].map(notes_map).fillna("")
-        disp["date"]  = disp["date"].apply(lambda d: d.strftime("%Y-%m-%d"))
-        disp["amount_disp"] = disp["signed_amount"].abs().map("${:,.2f}".format)
-        disp["cum_disp"]    = disp["cum_invested"].map("${:,.2f}".format)
-        disp = disp[["date", "type", "amount_disp", "notes", "cum_disp"]]
-        disp.columns = ["Date", "Type", "Amount ($)", "Notes", "Net Cash In ($)"]
-        st.dataframe(disp, width='stretch', hide_index=True)
+        edited_df = st.data_editor(
+            saved_df.iloc[::-1].reset_index(drop=True),
+            column_config={
+                "date":   st.column_config.TextColumn("Date", help="MMDDYY, MM/DD/YY, or YYYY-MM-DD"),
+                "type":   st.column_config.SelectboxColumn(
+                    "Type", options=_ALL_TYPES, required=True, default="Deposit"),
+                "amount": st.column_config.NumberColumn(
+                    "Amount ($)", format="$%.2f", min_value=0.01, required=True),
+                "notes":  st.column_config.TextColumn("Notes"),
+            },
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            key="tx_editor",
+        )
+        if st.button("Save", type="primary", use_container_width=True):
+            bad_dates = edited_df.dropna(subset=["date", "amount"])
+            bad_dates = bad_dates[bad_dates["date"].apply(
+                lambda s: _parse_date_str(str(s)) is None)]
+            if not bad_dates.empty:
+                st.error(f"Could not parse {len(bad_dates)} date(s) — check format and try again.")
+            else:
+                _save_df(edited_df.dropna(subset=["date", "amount"]), data_file)
+                st.toast("Saved!")
+                st.rerun()

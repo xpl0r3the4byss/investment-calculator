@@ -293,7 +293,7 @@ def _calculate_from_ticker_schedule(
         ticker,
         start=fetch_start.strftime("%Y-%m-%d"),
         end=fetch_end.strftime("%Y-%m-%d"),
-        auto_adjust=True,
+        auto_adjust=False,
         progress=False,
     )
     if raw.empty:
@@ -302,6 +302,9 @@ def _calculate_from_ticker_schedule(
     if isinstance(raw.columns, pd.MultiIndex):
         raw.columns = raw.columns.get_level_values(0)
 
+    # Use actual (unadjusted) close prices so dividend transactions in the
+    # schedule are not double-counted (auto_adjust=True would bake dividends
+    # into the price history AND we'd buy extra shares explicitly).
     closes = raw["Close"].dropna()
     closes.index = pd.to_datetime(closes.index).normalize()
     full_index = pd.date_range(start=closes.index.min(), end=closes.index.max(), freq="D")
