@@ -8,6 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from datetime import date
 
+from auth import require_auth
 from calculator import (
     calculate_dca,
     calculate_acorns_dca,
@@ -24,6 +25,8 @@ st.set_page_config(
     page_icon="📈",
     layout="wide",
 )
+
+require_auth()
 
 st.title("ETF Dollar-Cost Averaging Calculator")
 
